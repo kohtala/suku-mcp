@@ -15,7 +15,7 @@ from mcp.server.mcpserver import MCPServer
 DEFAULT_ANALYSES_DIR = Path(
     os.environ.get(
         "SSHY_ANALYSES_DIR",
-        Path(__file__).resolve().parent.parent / "analyses",
+        Path(__file__).resolve().parent.parent.parent / "analyses",
     )
 )
 

@@ -2,12 +2,8 @@ from __future__ import annotations
 
 from mcp.server.mcpserver import MCPServer
 
-import analysis_store
-import astia
-import cache_db
-import hiski
-import sshy
-from sshy import (
+from . import analysis_store, astia, cache_db, hiski, sshy
+from .sshy import (
     MEMBER_CHURCH_ARCHIVES_URL,
     MEMBER_RECENT_ADDITIONS_URL,
     MEMBER_ROOT_URL,

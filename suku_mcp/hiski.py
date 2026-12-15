@@ -12,7 +12,7 @@ import httpx
 from bs4 import BeautifulSoup
 from mcp.server.mcpserver import MCPServer
 
-import cache_db
+from . import cache_db
 
 HISKI_BASE_URL = "https://hiski.genealogia.fi/hiski"
 SSHY_PARISH_URL_TEMPLATE = "https://www.sukuhistoria.fi/sshy/sivut/jasenille/paikat.php?plid={plid}"

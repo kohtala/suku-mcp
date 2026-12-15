@@ -14,8 +14,7 @@ from bs4 import BeautifulSoup
 from mcp.server.mcpserver import Image, MCPServer
 from PIL import Image as PILImage
 
-import analysis_store
-import cache_db
+from . import analysis_store, cache_db
 
 DIGIHAKEMISTO_BASE_URL = "https://digihakemisto.net"
 ASTIA_VIEWER_TEMPLATE = (

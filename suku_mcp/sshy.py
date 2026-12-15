@@ -15,8 +15,7 @@ from bs4 import BeautifulSoup, Tag
 from mcp.server.mcpserver import Image, MCPServer
 from PIL import Image as PILImage
 
-import analysis_store
-import cache_db
+from . import analysis_store, cache_db
 
 MEMBER_ROOT_URL = "https://www.sukuhistoria.fi/sshy/sivut/jasenille/paikat.php"
 MEMBER_CHURCH_ARCHIVES_URL = "https://www.sukuhistoria.fi/sshy/sivut/jasenille/paikat.php?type=1"

@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
-suku-mcp = "server:main"
+suku-mcp = "suku_mcp.server:main"
 
 [tool.setuptools]
-py-modules = ["server", "sshy", "hiski", "analysis_store", "astia", "cache_db"]
+packages = ["suku_mcp"]
