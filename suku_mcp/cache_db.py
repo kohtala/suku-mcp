@@ -34,7 +34,7 @@ class Cache:
     """Thread-safe ephemeral HTTP cache backed by disk files and a single SQLite connection.
 
     Use as a context manager (`with cache:`) around the server lifecycle so the SQLite
-    database is opened and initialized once on entry and closed cleanly on exit.
+    database is opened lazily on first use and closed cleanly on exit.
     """
 
     def __init__(self, cache_dir: Path = CACHE_DIR, db_path: Path | None = None) -> None:
@@ -77,7 +77,7 @@ class Cache:
                 self._conn = None
 
     def __enter__(self) -> Cache:
-        return self.open()
+        return self
 
     def __exit__(
         self,
