@@ -123,6 +123,40 @@ def check_single_line_geometry(width: int, height: int) -> str | None:
     return None
 
 
+def _enable_pos_encoding_interpolation(model: Any) -> None:
+    """Enable rectangular-input ViT position-embedding interpolation when configured.
+
+    Models such as `Kansallisarkisto/multicentury-htr-model` set
+    `config.interpolate_pos_encoding = True` with rectangular inputs (192x1024)
+    on a ViT encoder whose nominal `image_size` is 384x384. Hugging Face's
+    `VisionEncoderDecoderModel.generate()` does not forward that flag to
+    `ViTEmbeddings.forward()`, so we bind it on the loaded encoder instance.
+    """
+    config = getattr(model, "config", None)
+    if not getattr(config, "interpolate_pos_encoding", False):
+        return
+    encoder = getattr(model, "encoder", None)
+    embeddings = getattr(encoder, "embeddings", None)
+    if embeddings is None:
+        return
+
+    orig_embeddings_forward = embeddings.forward
+
+    def _interpolated_embeddings_forward(*args: Any, **kwargs: Any) -> Any:
+        kwargs["interpolate_pos_encoding"] = True
+        return orig_embeddings_forward(*args, **kwargs)
+
+    embeddings.forward = _interpolated_embeddings_forward
+
+    patch_embeddings = getattr(embeddings, "patch_embeddings", None)
+    if patch_embeddings is not None and hasattr(patch_embeddings, "projection"):
+        def _interpolated_patch_forward(*args: Any, **kwargs: Any) -> Any:
+            pixel_values = args[0] if args else kwargs["pixel_values"]
+            return patch_embeddings.projection(pixel_values).flatten(2).transpose(1, 2)
+
+        patch_embeddings.forward = _interpolated_patch_forward
+
+
 class HTRRecognizer:
     """Lazily loaded TrOCR recognizer for single-line historical handwriting."""
 
@@ -164,6 +198,7 @@ class HTRRecognizer:
 
             processor = transformers_mod.TrOCRProcessor.from_pretrained(model_id)
             model = transformers_mod.VisionEncoderDecoderModel.from_pretrained(model_id)
+            _enable_pos_encoding_interpolation(model)
             model = model.to(device=device, dtype=dtype)
             model.eval()
 

@@ -317,3 +317,39 @@ def test_server_imports_and_registers_transcribe_crop_without_torch() -> None:
 
     tool_names = [t.name for t in server.mcp._tool_manager.list_tools()]
     assert "transcribe_crop" in tool_names
+
+
+def test_enable_pos_encoding_interpolation_wraps_configured_encoder() -> None:
+    seen_kwargs: list[dict[str, Any]] = []
+
+    class _FakeProj:
+        def __call__(self, x: Any) -> Any:
+            return self
+
+        def flatten(self, dim: int) -> Any:
+            return self
+
+        def transpose(self, d0: int, d1: int) -> str:
+            return f"projected:{d0},{d1}"
+
+    class _FakeEmbeddings:
+        def __init__(self) -> None:
+            self.patch_embeddings = SimpleNamespace(
+                projection=_FakeProj(),
+                forward=lambda *a, **kw: "orig-patch",
+            )
+
+        def forward(self, *args: Any, **kwargs: Any) -> str:
+            seen_kwargs.append(dict(kwargs))
+            return "ok"
+
+    model = SimpleNamespace(
+        config=SimpleNamespace(interpolate_pos_encoding=True),
+        encoder=SimpleNamespace(embeddings=_FakeEmbeddings()),
+    )
+    htr._enable_pos_encoding_interpolation(model)
+
+    assert model.encoder.embeddings.forward("pv") == "ok"
+    assert seen_kwargs == [{"interpolate_pos_encoding": True}]
+    assert model.encoder.embeddings.patch_embeddings.forward("pv") == "projected:1,2"
+
