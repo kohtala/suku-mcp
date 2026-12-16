@@ -14,7 +14,13 @@ from mcp.server.mcpserver import MCPServer
 
 from . import cache_db
 
-HISKI_BASE_URL = "https://hiski.genealogia.fi/hiski"
+HISKI_CANONICAL_BASE_URL = "https://hiski.genealogia.fi/hiski"
+HISKI_BASE_URL = os.environ.get("HISKI_BASE_URL", HISKI_CANONICAL_BASE_URL).rstrip("/")
+HISKI_BACKUP_URLS: tuple[str, ...] = tuple(
+    u.strip().rstrip("/")
+    for u in os.environ.get("HISKI_BACKUP_URLS", "https://hiski.w1.fi/hiski").split(",")
+    if u.strip()
+)
 SSHY_PARISH_URL_TEMPLATE = "https://www.sukuhistoria.fi/sshy/sivut/jasenille/paikat.php?plid={plid}"
 
 HISKI_USER_AGENT = "suku-mcp/0.5 (personal research; HisKi index lookup)"
@@ -67,8 +73,25 @@ def _hiski_client() -> httpx.Client:
         auth=None,
         headers={"User-Agent": HISKI_USER_AGENT},
         follow_redirects=True,
-        timeout=60.0,
+        timeout=30.0,
     )
+
+
+def _hiski_candidate_bases(base_url: str = "") -> list[str]:
+    """Return ordered, deduplicated HisKi base URLs (override/primary first, then backups)."""
+    candidates: list[str] = []
+    for raw in (base_url.strip().rstrip("/"), HISKI_BASE_URL, *HISKI_BACKUP_URLS):
+        if raw and raw not in candidates:
+            candidates.append(raw)
+    return candidates
+
+
+def _swap_hiski_base(url: str, target_base: str) -> str:
+    """Replace the HisKi base prefix of a canonical URL with target_base."""
+    for prefix in (HISKI_CANONICAL_BASE_URL, HISKI_BASE_URL, *HISKI_BACKUP_URLS):
+        if prefix and url.startswith(prefix):
+            return target_base + url[len(prefix):]
+    return url
 
 
 def _decode_hiski(raw: bytes) -> str:
@@ -86,6 +109,16 @@ def _clean_cell_text(fragment: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
+def _looks_like_hiski_outage(raw: bytes) -> bool:
+    """Detect HTTP 200 maintenance/outage banners redirecting users to a backup mirror."""
+    text = _decode_hiski(raw).lower()
+    if "hiski.w1.fi" in text and "tapahtumaa löytyi" not in text and "tapahtumia löytyi" not in text:
+        return True
+    if "tietokanta" in text and ("virhe" in text or "häiriö" in text) and "<table" not in text:
+        return True
+    return False
+
+
 def _cached_hiski_get(
     url: str,
     *,
@@ -93,25 +126,45 @@ def _cached_hiski_get(
     ttl_sec: float,
     refresh: bool = False,
     title: str = "",
+    base_url: str = "",
 ) -> str:
-    key = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    canonical_url = _swap_hiski_base(url, HISKI_CANONICAL_BASE_URL)
+    key = hashlib.sha256(canonical_url.encode("utf-8")).hexdigest()
     filename = f"{key}.html"
     cache_path = cache.path_for(filename)
 
     if cache_path.exists() and not refresh:
         mtime = cache_path.stat().st_mtime
         if (time.time() - mtime) <= ttl_sec:
-            cache.ensure_registered(filename, url, ".html", mtime, title=title)
-            return _decode_hiski(cache_path.read_bytes())
+            cached_bytes = cache_path.read_bytes()
+            if not _looks_like_hiski_outage(cached_bytes):
+                cache.ensure_registered(filename, canonical_url, ".html", mtime, title=title)
+                return _decode_hiski(cached_bytes)
 
-    _hiski_rate_limit()
+    errors: list[str] = []
+    data: bytes | None = None
     with _hiski_client() as client:
-        resp = client.get(url)
-        resp.raise_for_status()
-        data = resp.content
+        for candidate_base in _hiski_candidate_bases(base_url):
+            fetch_url = _swap_hiski_base(canonical_url, candidate_base)
+            _hiski_rate_limit()
+            try:
+                resp = client.get(fetch_url)
+                resp.raise_for_status()
+                if _looks_like_hiski_outage(resp.content):
+                    errors.append(f"{candidate_base}: outage/maintenance page")
+                    continue
+                data = resp.content
+                break
+            except httpx.HTTPError as exc:
+                errors.append(f"{candidate_base}: {exc}")
+
+    if data is None:
+        raise RuntimeError(
+            f"All HisKi endpoints failed for {canonical_url}: " + "; ".join(errors)
+        )
 
     now = cache.write_atomic(filename, data)
-    cache.record_entry(filename, url, ".html", now, title=title)
+    cache.record_entry(filename, canonical_url, ".html", now, title=title)
     return _decode_hiski(data)
 
 
@@ -125,15 +178,16 @@ def _sshy_url_for_srk(srk_id: str) -> str:
 
 
 def _load_parish_directory(
-    *, cache: cache_db.Cache, refresh: bool = False
+    *, cache: cache_db.Cache, refresh: bool = False, base_url: str = ""
 ) -> list[tuple[str, str]]:
     """Return list of (4-digit srk_id, parish_name) from HisKi's parish index."""
     html = _cached_hiski_get(
-        f"{HISKI_BASE_URL}?fi",
+        f"{HISKI_CANONICAL_BASE_URL}?fi",
         cache=cache,
         ttl_sec=HISKI_INDEX_TTL_SEC,
         refresh=refresh,
         title="HisKi Seurakuntaluettelo",
+        base_url=base_url,
     )
     parishes: list[tuple[str, str]] = []
     seen: set[str] = set()
@@ -152,6 +206,7 @@ def resolve_parish_ids(
     *,
     cache: cache_db.Cache,
     refresh: bool = False,
+    base_url: str = "",
 ) -> list[str]:
     """
     Resolve a parish specifier into one or more 4-digit HisKi srk IDs.
@@ -178,7 +233,7 @@ def resolve_parish_ids(
     if parts and all(p.isdigit() for p in parts):
         return [_format_srk_id(p) for p in parts]
 
-    directory = _load_parish_directory(cache=cache, refresh=refresh)
+    directory = _load_parish_directory(cache=cache, refresh=refresh, base_url=base_url)
     resolved: list[str] = []
     for part in parts:
         if part.isdigit():
@@ -213,25 +268,27 @@ def get_coverage(
     *,
     cache: cache_db.Cache,
     refresh: bool = False,
+    base_url: str = "",
 ) -> HisKiCoverage:
     """Return HisKi indexed year coverage and neighbouring parishes for a parish."""
-    ids = resolve_parish_ids(parish, cache=cache, refresh=refresh)
+    ids = resolve_parish_ids(parish, cache=cache, refresh=refresh, base_url=base_url)
     srk = ids[0]
 
     # 1. Parish overview page has neighbouring parishes.
-    overview_url = f"{HISKI_BASE_URL}?fi+{srk}"
+    overview_url = f"{HISKI_CANONICAL_BASE_URL}?fi+{srk}"
     overview_html = _cached_hiski_get(
         overview_url,
         cache=cache,
         ttl_sec=HISKI_INDEX_TTL_SEC,
         refresh=refresh,
         title=f"HisKi parish {srk}",
+        base_url=base_url,
     )
     ov_soup = BeautifulSoup(overview_html, "html.parser")
 
     # Determine canonical parish name from directory or page heading.
     parish_name = srk
-    for dir_srk, dir_name in _load_parish_directory(cache=cache):
+    for dir_srk, dir_name in _load_parish_directory(cache=cache, base_url=base_url):
         if dir_srk == srk:
             parish_name = dir_name
             break
@@ -257,13 +314,14 @@ def get_coverage(
         )
 
     # 2. Statistics page lists exact indexed year ranges per book type.
-    stats_url = f"{HISKI_BASE_URL}?fi+{srk}+tilastot"
+    stats_url = f"{HISKI_CANONICAL_BASE_URL}?fi+{srk}+tilastot"
     stats_html = _cached_hiski_get(
         stats_url,
         cache=cache,
         ttl_sec=HISKI_INDEX_TTL_SEC,
         refresh=refresh,
         title=f"HisKi {parish_name} ({srk}) tilastot",
+        base_url=base_url,
     )
     stats_text = BeautifulSoup(stats_html, "html.parser").get_text("\n", strip=True)
     coverage: dict[str, str] = {}
@@ -410,15 +468,16 @@ def search(
     free_text: str = "",
     max_results: int = 100,
     refresh: bool = False,
+    base_url: str = "",
 ) -> HisKiSearchResult:
     """Query HisKi transcribed historical records and return structured rows."""
     book_clean = book.strip().lower()
     if book_clean not in VALID_BOOKS:
         raise ValueError(f"Invalid book {book!r}. Must be one of: {', '.join(VALID_BOOKS)}.")
 
-    srk_ids = resolve_parish_ids(parish, cache=cache, refresh=refresh)
+    srk_ids = resolve_parish_ids(parish, cache=cache, refresh=refresh, base_url=base_url)
     if include_neighbors and len(srk_ids) == 1:
-        cov = get_coverage(srk_ids[0], cache=cache, refresh=refresh)
+        cov = get_coverage(srk_ids[0], cache=cache, refresh=refresh, base_url=base_url)
         for nb in cov["neighbors"]:
             if nb["parish_id"] not in srk_ids:
                 srk_ids.append(nb["parish_id"])
@@ -459,13 +518,14 @@ def search(
         if val.strip():
             params[param_name] = val.strip()
 
-    query_url = f"{HISKI_BASE_URL}?{urlencode(params)}"
+    query_url = f"{HISKI_CANONICAL_BASE_URL}?{urlencode(params, encoding='iso-8859-1', errors='replace')}"
     html = _cached_hiski_get(
         query_url,
         cache=cache,
         ttl_sec=HISKI_SEARCH_TTL_SEC,
         refresh=refresh,
         title=f"HisKi {book_clean} srk={params['srk']} {year_from}-{year_to}".strip(),
+        base_url=base_url,
     )
 
     items, summary = _parse_hiski_result_tables(html)
@@ -490,6 +550,7 @@ def register_tools(mcp: MCPServer, *, cache: cache_db.Cache) -> None:
     def hiski_coverage(
         parish: str,
         refresh: bool = False,
+        base_url: str = "",
     ) -> HisKiCoverage:
         """
         Check which years HisKi (SSS's transcribed Finnish historical church-book index) covers for a
@@ -500,11 +561,14 @@ def register_tools(mcp: MCPServer, *, cache: cache_db.Cache) -> None:
 
         - `parish`: Parish name in Finnish or Swedish (e.g. `'Kauhajoki'`, `'Östermark'`, `'Storå'`),
           numeric ID (`'180'` / `'0180'`), or SSHY/HisKi parish URL (`?plid=180`).
+        - `base_url`: Optional HisKi mirror URL (e.g. `'https://hiski.w1.fi/hiski'`); automatically
+          falls back to `HISKI_BACKUP_URLS` (`https://hiski.w1.fi/hiski`) if primary fails.
         """
         return get_coverage(
             parish,
             cache=cache,
             refresh=refresh,
+            base_url=base_url,
         )
 
 
@@ -528,6 +592,7 @@ def register_tools(mcp: MCPServer, *, cache: cache_db.Cache) -> None:
         free_text: str = "",
         max_results: int = 100,
         refresh: bool = False,
+        base_url: str = "",
     ) -> HisKiSearchResult:
         """
         Search HisKi (hiski.genealogia.fi) transcribed Finnish baptisms, marriages, burials, or moves
@@ -546,6 +611,8 @@ def register_tools(mcp: MCPServer, *, cache: cache_db.Cache) -> None:
           Mother in `'kastetut'`, bride in `'vihityt'`, relative in `'haudatut'`.
         - `village` (`ikyla`): Village/farm name (`%` works as a wildcard across text fields).
         - `free_text` (`vapaaAND`): Free-text filter (primarily for `book='kaikki'`).
+        - `base_url`: Optional HisKi mirror URL (e.g. `'https://hiski.w1.fi/hiski'`); automatically
+          falls back to `HISKI_BACKUP_URLS` (`https://hiski.w1.fi/hiski`) if primary fails.
         """
         return search(
             parish,
@@ -567,4 +634,5 @@ def register_tools(mcp: MCPServer, *, cache: cache_db.Cache) -> None:
             free_text=free_text,
             max_results=max_results,
             refresh=refresh,
+            base_url=base_url,
         )
