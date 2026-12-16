@@ -97,7 +97,10 @@ registers, and court records), use the Digihakemisto/Astia tools (no authenticat
 - Save Astia transcriptions with `save_page_analysis` using `astia_viewer_url` (stored under `analyses/astia/`).
 
 ## 5. Optional Single-Line HTR (`transcribe_crop`)
-When the optional `htr` extra (`torch`, `transformers`) is installed, `transcribe_crop(image_url, crop_left, crop_top, crop_right, crop_bottom)` runs the National Archives of Finland TrOCR model (`Kansallisarkisto/multicentury-htr-model`) on a **single line of handwriting** from any SSHY or Astia/Digihakemisto scan to cross-check difficult 17th-19th century script. Always crop tightly around exactly one line (one name, date, or table cell).
+When the optional `htr` extra (`torch`, `transformers`) is installed, **prefer `transcribe_crop(image_url, crop_left, crop_top, crop_right, crop_bottom)` for Pass 2 line reading** on difficult 17th-19th century Kurrent/Swedish handwriting (marriages, burials, court records, and individual name lines) to save vision tokens:
+1. First inspect the full page once with `fetch_image` / `astia_fetch_image` to locate the target entry and line coordinates.
+2. Run `transcribe_crop` on tight **single-line** crops for the relevant lines.
+3. Fall back to high-res visual zoom (`fetch_image` / `astia_fetch_image`) when `transcribe_crop` is uncertain/garbled, or when column alignment matters (communion-date grids, ditto marks, tax fractions).
 """
 
 mcp = MCPServer("suku-mcp", instructions=SERVER_INSTRUCTIONS)
