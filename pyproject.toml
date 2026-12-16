@@ -14,8 +14,21 @@ dependencies = [
     "pillow>=10.0.0",
 ]
 
+[project.optional-dependencies]
+htr = [
+    "transformers>=4.40.0",
+    "torch>=2.2.0",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
 [project.scripts]
 suku-mcp = "suku_mcp.server:main"
 
 [tool.setuptools]
 packages = ["suku_mcp"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]

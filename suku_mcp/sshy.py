@@ -427,13 +427,13 @@ def _row_to_item(
     return item
 
 
-def _resolve_image_bytes(
+def fetch_image_bytes(
     image_or_viewer_url: str,
     *,
     cache: cache_db.Cache,
     refresh: bool = False,
 ) -> bytes:
-    """Return raw image bytes, automatically resolving SSHY HTML viewer URLs."""
+    """Return raw cached image bytes, automatically resolving SSHY HTML viewer URLs."""
     qs = parse_qs(urlparse(image_or_viewer_url).query)
     if "bid" in qs and "pnum" in qs:
         viewer_html = _decode_html(_cached_get_bytes(image_or_viewer_url, ".html", cache=cache, refresh=refresh))
@@ -768,7 +768,7 @@ def register_tools(mcp: MCPServer, *, cache: cache_db.Cache) -> None:
                 "and 0.0 <= crop_top < crop_bottom <= 1.0."
             )
 
-        raw = _resolve_image_bytes(image_url, cache=cache, refresh=refresh)
+        raw = fetch_image_bytes(image_url, cache=cache, refresh=refresh)
         with PILImage.open(io.BytesIO(raw)) as img:
             w, h = img.size
             box = (

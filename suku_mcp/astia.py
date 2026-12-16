@@ -401,6 +401,25 @@ def list_collection(
     }
 
 
+def fetch_image_bytes(
+    url_or_ref: str,
+    *,
+    cache: cache_db.Cache,
+    refresh: bool = False,
+) -> bytes:
+    """Fetch and cache raw JPEG bytes for an Astia/Digihakemisto item URL or reference."""
+    aineisto_id, file_id = parse_item_ids(url_or_ref)
+    img_url = ASTIA_IMAGE_TEMPLATE.format(file_id=file_id, aineisto_id=aineisto_id)
+    return _cached_get(
+        img_url,
+        cache=cache,
+        kind="astia_image",
+        ext=".jpg",
+        ttl_sec=None,  # Immutable archival scan
+        refresh=refresh,
+    )
+
+
 def fetch_astia_image(
     url_or_ref: str,
     *,
@@ -421,16 +440,7 @@ def fetch_astia_image(
     if max_width < 100 or max_width > 6000:
         raise ValueError("max_width must be between 100 and 6000.")
 
-    aineisto_id, file_id = parse_item_ids(url_or_ref)
-    img_url = ASTIA_IMAGE_TEMPLATE.format(file_id=file_id, aineisto_id=aineisto_id)
-    raw = _cached_get(
-        img_url,
-        cache=cache,
-        kind="astia_image",
-        ext=".jpg",
-        ttl_sec=None,  # Immutable archival scan
-        refresh=refresh,
-    )
+    raw = fetch_image_bytes(url_or_ref, cache=cache, refresh=refresh)
 
     with PILImage.open(io.BytesIO(raw)) as im:
         im = im.convert("RGB")

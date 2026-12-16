@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+from urllib.parse import urlparse
+
 from mcp.server.mcpserver import MCPServer
 
-from . import analysis_store, astia, cache_db, hiski, sshy
+from . import analysis_store, astia, cache_db, hiski, htr, sshy
 from .sshy import (
     MEMBER_CHURCH_ARCHIVES_URL,
     MEMBER_RECENT_ADDITIONS_URL,
@@ -93,14 +95,29 @@ registers, and court records), use the Digihakemisto/Astia tools (no authenticat
 - `astia_list(url_or_id, filter_text=...)` — browse sub-collections or digitized pages (with volunteer village/farm descriptions).
 - `astia_fetch_image(url_or_ref, crop_left=..., ...)` — fetch & zoom-crop full-resolution Astia JPEGs.
 - Save Astia transcriptions with `save_page_analysis` using `astia_viewer_url` (stored under `analyses/astia/`).
+
+## 5. Optional Single-Line HTR (`transcribe_crop`)
+When the optional `htr` extra (`torch`, `transformers`) is installed, `transcribe_crop(image_url, crop_left, crop_top, crop_right, crop_bottom)` runs the National Archives of Finland TrOCR model (`Kansallisarkisto/multicentury-htr-model`) on a **single line of handwriting** from any SSHY or Astia/Digihakemisto scan to cross-check difficult 17th-19th century script. Always crop tightly around exactly one line (one name, date, or table cell).
 """
 
 mcp = MCPServer("suku-mcp", instructions=SERVER_INSTRUCTIONS)
 cache = cache_db.Cache(cache_db.CACHE_DIR, cache_db.DB_PATH)
 
+
+def _fetch_any_image_bytes(image_url: str, refresh: bool = False) -> bytes:
+    stripped = image_url.strip()
+    host = (urlparse(stripped).hostname or "").lower()
+    if stripped.startswith(("astia:", "id:")) or host.endswith(
+        ("astia.narc.fi", "digihakemisto.net")
+    ):
+        return astia.fetch_image_bytes(stripped, cache=cache, refresh=refresh)
+    return sshy.fetch_image_bytes(stripped, cache=cache, refresh=refresh)
+
+
 sshy.register_tools(mcp, cache=cache)
 hiski.register_tools(mcp, cache=cache)
 astia.register_tools(mcp, cache=cache)
+htr.register_tools(mcp, fetch_image_bytes=_fetch_any_image_bytes)
 cache_db.register_tools(mcp, cache=cache)
 analysis_store.register_tools(
     mcp,
