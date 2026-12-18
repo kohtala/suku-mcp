@@ -4,7 +4,7 @@ from urllib.parse import urlparse
 
 from mcp.server.mcpserver import MCPServer
 
-from . import analysis_store, astia, cache_db, hiski, htr, sshy
+from . import analysis_store, astia, cache_db, hiski, htr, riksarkivet, sshy
 from .sshy import (
     MEMBER_CHURCH_ARCHIVES_URL,
     MEMBER_RECENT_ADDITIONS_URL,
@@ -96,7 +96,13 @@ registers, and court records), use the Digihakemisto/Astia tools (no authenticat
 - `astia_fetch_image(url_or_ref, crop_left=..., ...)` — fetch & zoom-crop full-resolution Astia JPEGs.
 - Save Astia transcriptions with `save_page_analysis` using `astia_viewer_url` (stored under `analyses/astia/`).
 
-## 5. Optional Single-Line HTR (`transcribe_crop`)
+## 5. Swedish National Archives (Riksarkivet — IIIF Scans)
+Use `ra-mcp` to search NAD finding aids and HTR text, then verify every reading on the original scan:
+- `riksarkivet_fetch_image(url_or_ref, crop_left=..., ...)` — fetch & zoom-crop full-resolution Riksarkivet IIIF JPEGs (accepts `sok.riksarkivet.se/bildvisning/<id>`, `lbiiif.riksarkivet.se/...`, `riksarkivet:<id>`, or bare bildvisning ID).
+- `transcribe_crop(...)` also supports Riksarkivet URLs/IDs for Pass 2 single-line HTR.
+- Save verified transcriptions with `save_page_analysis` using the `sok.riksarkivet.se/bildvisning/<id>` URL as `source_id` (stored under `analyses/riksarkivet/`).
+
+## 6. Optional Single-Line HTR (`transcribe_crop`)
 When the optional `htr` extra (`torch`, `transformers`) is installed, **prefer `transcribe_crop(image_url, crop_left, crop_top, crop_right, crop_bottom)` for Pass 2 line reading** on difficult 17th-19th century Kurrent/Swedish handwriting (marriages, burials, court records, and individual name lines) to save vision tokens:
 1. First inspect the full page once with `fetch_image` / `astia_fetch_image` to locate the target entry and line coordinates.
 2. Run `transcribe_crop` on tight **single-line** crops for the relevant lines.
@@ -114,12 +120,19 @@ def _fetch_any_image_bytes(image_url: str, refresh: bool = False) -> bytes:
         ("astia.narc.fi", "digihakemisto.net")
     ):
         return astia.fetch_image_bytes(stripped, cache=cache, refresh=refresh)
+    if (
+        stripped.lower().startswith(("riksarkivet:", "arkis!"))
+        or host in riksarkivet.RIKSARKIVET_ALLOWED_HOSTS
+        or riksarkivet.parse_bild_id(stripped) is not None
+    ):
+        return riksarkivet.fetch_image_bytes(stripped, cache=cache, refresh=refresh)
     return sshy.fetch_image_bytes(stripped, cache=cache, refresh=refresh)
 
 
 sshy.register_tools(mcp, cache=cache)
 hiski.register_tools(mcp, cache=cache)
 astia.register_tools(mcp, cache=cache)
+riksarkivet.register_tools(mcp, cache=cache)
 htr.register_tools(mcp, fetch_image_bytes=_fetch_any_image_bytes)
 cache_db.register_tools(mcp, cache=cache)
 analysis_store.register_tools(

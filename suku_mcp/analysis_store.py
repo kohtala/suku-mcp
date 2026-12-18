@@ -12,6 +12,8 @@ from urllib.parse import parse_qs, urlparse
 
 from mcp.server.mcpserver import MCPServer
 
+from . import riksarkivet
+
 DEFAULT_ANALYSES_DIR = Path(
     os.environ.get(
         "SSHY_ANALYSES_DIR",
@@ -136,6 +138,9 @@ def normalize_source_id(source_id: str) -> tuple[str, str]:
             f"https://astia.narc.fi/uusiastia/viewer/?fileId={fid}&aineistoId={aid}",
             "astia",
         )
+    ra_id = riksarkivet.parse_bild_id(cleaned)
+    if ra_id:
+        return riksarkivet.viewer_url_for(ra_id), "riksarkivet"
     if cleaned.startswith(("http://", "https://")):
         return cleaned, "image"
     return cleaned.replace("\\", "/"), "image"
@@ -158,6 +163,13 @@ def record_path_for(source_id: str, analyses_dir: Path = DEFAULT_ANALYSES_DIR) -
         assert astia is not None
         aid, fid = astia
         return analyses_dir / "astia" / f"unit_{aid}" / f"file_{fid}.json"
+    if kind == "riksarkivet":
+        ra_id = riksarkivet.parse_bild_id(canonical)
+        assert ra_id is not None
+        if "_" in ra_id:
+            vol_id = ra_id.split("_", 1)[0]
+            return analyses_dir / "riksarkivet" / vol_id / f"{ra_id}.json"
+        return analyses_dir / "riksarkivet" / f"{ra_id}.json"
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:10]
     tail = Path(urlparse(canonical).path or canonical).stem
     slug = _slugify(tail)
