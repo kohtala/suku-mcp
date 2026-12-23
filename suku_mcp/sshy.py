@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 from bs4 import BeautifulSoup, Tag
 from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 from PIL import Image as PILImage
 
 from . import analysis_store, cache_db
@@ -127,14 +128,19 @@ def _rate_limit() -> None:
 
 
 def _raise_for_status_with_hint(resp: httpx.Response, url: str) -> None:
-    if resp.status_code == 401 and "/jasenille/" in url:
-        raise PermissionError(
+    # Only ToolError text reaches the client; any other exception is reported
+    # as a bare "Error executing tool <name>" by the MCP SDK.
+    if resp.status_code == 401:
+        raise ToolError(
             f"HTTP 401 Unauthorized for SSHY member URL {url}. "
             "Configure SSHY member credentials in ~/.netrc (machine www.sukuhistoria.fi) "
             "or SSHY_USER/SSHY_PASS env vars, or fall back to the public archive index at "
             f"{PUBLIC_CHURCH_ARCHIVES_URL}."
         )
-    resp.raise_for_status()
+    try:
+        resp.raise_for_status()
+    except httpx.HTTPStatusError as exc:
+        raise ToolError(f"SSHY request failed: HTTP {resp.status_code} for {url}") from exc
 
 
 def _cached_get_bytes(
@@ -438,7 +444,7 @@ def fetch_image_bytes(
     if "bid" in qs and "pnum" in qs:
         viewer_html = _decode_html(_cached_get_bytes(image_or_viewer_url, ".html", cache=cache, refresh=refresh))
         info = _parse_viewer_soup(image_or_viewer_url, BeautifulSoup(viewer_html, "html.parser"))
-        _record_cache_title(cache, 
+        _record_cache_title(cache,
             image_or_viewer_url,
             ".html",
             info.get("citation") or info.get("heading", ""),
