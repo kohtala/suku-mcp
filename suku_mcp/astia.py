@@ -5,6 +5,7 @@ import io
 import os
 import re
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TypedDict
 from urllib.parse import parse_qs, urljoin, urlparse
@@ -12,7 +13,8 @@ from urllib.parse import parse_qs, urljoin, urlparse
 import httpx
 from bs4 import BeautifulSoup
 from mcp.server.mcpserver import Image, MCPServer
-from PIL import Image as PILImage
+from mcp.server.mcpserver.exceptions import ToolError
+from PIL import Image as PILImage, UnidentifiedImageError
 
 from . import analysis_store, cache_db
 
@@ -84,6 +86,33 @@ def _cache_filename(key: str, ext: str) -> str:
     return f"astia_{digest}{ext}"
 
 
+def _validate_image_bytes(data: bytes, url: str, content_type: str = "") -> None:
+    """Ensure downloaded bytes represent a readable image before caching or returning."""
+    if not data:
+        raise ToolError(f"Astia returned empty image response (0 bytes) for {url}.")
+    try:
+        with PILImage.open(io.BytesIO(data)) as im:
+            im.verify()
+    except (UnidentifiedImageError, OSError, PILImage.DecompressionBombError) as exc:
+        details = [f"{len(data)} bytes"]
+        if content_type:
+            details.append(f"content-type: {content_type}")
+        head = data[:200]
+        is_textual = (
+            content_type.lower().startswith(("text/", "application/json", "application/xml"))
+            or head.lstrip().startswith((b"<", b"{", b"["))
+            or (bool(head) and all(32 <= b < 127 or b in (9, 10, 13) for b in head))
+        )
+        if is_textual:
+            preview = re.sub(r"\s+", " ", head.decode("utf-8", errors="replace")).strip()[:120]
+            if preview:
+                details.append(f"body preview: {preview!r}")
+        raise ToolError(
+            f"Astia returned invalid image data for {url} ({', '.join(details)}): "
+            f"{type(exc).__name__}: {exc}"
+        ) from exc
+
+
 def _cached_get(
     url: str,
     *,
@@ -93,6 +122,7 @@ def _cached_get(
     ttl_sec: float | None,
     refresh: bool = False,
     post_data: dict[str, str] | None = None,
+    validate: Callable[[bytes, str], None] | None = None,
 ) -> bytes:
     cache_key = url if post_data is None else f"POST:{url}?{sorted(post_data.items())}"
     fname = _cache_filename(cache_key, ext)
@@ -101,17 +131,41 @@ def _cached_get(
     if not refresh and fpath.exists():
         mtime = fpath.stat().st_mtime
         if ttl_sec is None or (time.time() - mtime) < ttl_sec:
-            cache.ensure_registered(fname, url, ext, mtime, title=kind)
-            return fpath.read_bytes()
+            cached = fpath.read_bytes()
+            valid_cached = True
+            if validate is not None:
+                try:
+                    validate(cached, "")
+                except ToolError:
+                    # Previously cached error/corrupt payload; fall through to re-fetch.
+                    valid_cached = False
+            if valid_cached:
+                cache.ensure_registered(fname, url, ext, mtime, title=kind)
+                return cached
 
     _rate_limit(url)
-    with _http_client() as client:
-        if post_data is not None:
-            resp = client.post(url, data=post_data)
-        else:
-            resp = client.get(url)
-        resp.raise_for_status()
-        data = resp.content
+    # Only ToolError text reaches the client; any other exception is reported
+    # as a bare "Error executing tool <name>" by the MCP SDK.
+    try:
+        with _http_client() as client:
+            if post_data is not None:
+                resp = client.post(url, data=post_data)
+            else:
+                resp = client.get(url)
+            resp.raise_for_status()
+            data = resp.content
+            content_type = resp.headers.get("content-type", "")
+    except httpx.HTTPStatusError as exc:
+        raise ToolError(
+            f"Astia/Digihakemisto request failed: HTTP {exc.response.status_code} for {url}"
+        ) from exc
+    except httpx.RequestError as exc:
+        raise ToolError(
+            f"Astia/Digihakemisto request failed ({type(exc).__name__}: {exc}) for {url}"
+        ) from exc
+
+    if validate is not None:
+        validate(data, content_type)
 
     now = cache.write_atomic(fname, data)
     cache.record_entry(fname, url, ext, now, title=kind)
@@ -417,6 +471,7 @@ def fetch_image_bytes(
         ext=".jpg",
         ttl_sec=None,  # Immutable archival scan
         refresh=refresh,
+        validate=lambda data, ct: _validate_image_bytes(data, img_url, ct),
     )
 
 
@@ -442,24 +497,30 @@ def fetch_astia_image(
 
     raw = fetch_image_bytes(url_or_ref, cache=cache, refresh=refresh)
 
-    with PILImage.open(io.BytesIO(raw)) as im:
-        im = im.convert("RGB")
-        w, h = im.size
-        if (crop_left, crop_top, crop_right, crop_bottom) != (0.0, 0.0, 1.0, 1.0):
-            box = (
-                int(round(crop_left * w)),
-                int(round(crop_top * h)),
-                int(round(crop_right * w)),
-                int(round(crop_bottom * h)),
-            )
-            im = im.crop(box)
-        if im.width > max_width:
-            ratio = max_width / float(im.width)
-            new_h = max(1, int(round(im.height * ratio)))
-            im = im.resize((max_width, new_h), PILImage.Resampling.LANCZOS)
-        out = io.BytesIO()
-        im.save(out, format="JPEG", quality=88)
-        return Image(data=out.getvalue(), format="jpeg")
+    try:
+        with PILImage.open(io.BytesIO(raw)) as im:
+            im = im.convert("RGB")
+            w, h = im.size
+            if (crop_left, crop_top, crop_right, crop_bottom) != (0.0, 0.0, 1.0, 1.0):
+                box = (
+                    int(round(crop_left * w)),
+                    int(round(crop_top * h)),
+                    int(round(crop_right * w)),
+                    int(round(crop_bottom * h)),
+                )
+                im = im.crop(box)
+            if im.width > max_width:
+                ratio = max_width / float(im.width)
+                new_h = max(1, int(round(im.height * ratio)))
+                im = im.resize((max_width, new_h), PILImage.Resampling.LANCZOS)
+            out = io.BytesIO()
+            im.save(out, format="JPEG", quality=88)
+            return Image(data=out.getvalue(), format="jpeg")
+    except (UnidentifiedImageError, OSError, PILImage.DecompressionBombError) as exc:
+        raise ToolError(
+            f"Failed to decode Astia image for {url_or_ref} "
+            f"({type(exc).__name__}: {exc}). Retry with refresh=True."
+        ) from exc
 
 
 def register_tools(mcp: MCPServer, *, cache: cache_db.Cache) -> None:
@@ -484,13 +545,16 @@ def register_tools(mcp: MCPServer, *, cache: cache_db.Cache) -> None:
 
         Or pass any Astia search phrase (e.g. `'Ilmajoen'`, `'Pohjanmaan läänin henkikirjat'`).
         """
-        return search_collections(
-            query,
-            cache=cache,
-            filter_text=filter_text,
-            limit=limit,
-            refresh=refresh,
-        )
+        try:
+            return search_collections(
+                query,
+                cache=cache,
+                filter_text=filter_text,
+                limit=limit,
+                refresh=refresh,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
 
     @mcp.tool()
     def astia_list(
@@ -508,13 +572,16 @@ def register_tools(mcp: MCPServer, *, cache: cache_db.Cache) -> None:
         - On digitized unit pages: returns individual page rows (`image_num`, `page`, `description`
           with volunteer village/farm names, `item_url`, `astia_viewer_url`, `image_url`).
         """
-        return list_collection(
-            url_or_id,
-            cache=cache,
-            filter_text=filter_text,
-            limit=limit,
-            refresh=refresh,
-        )
+        try:
+            return list_collection(
+                url_or_id,
+                cache=cache,
+                filter_text=filter_text,
+                limit=limit,
+                refresh=refresh,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
 
     @mcp.tool()
     def astia_fetch_image(
@@ -535,13 +602,16 @@ def register_tools(mcp: MCPServer, *, cache: cache_db.Cache) -> None:
         2. Tight crop at `max_width=2000` before transcribing SAY tables, henkikirjat, or court records.
         Save verified transcriptions with `save_page_analysis` using `astia_viewer_url` as `source_id`.
         """
-        return fetch_astia_image(
-            url_or_ref,
-            cache=cache,
-            crop_left=crop_left,
-            crop_top=crop_top,
-            crop_right=crop_right,
-            crop_bottom=crop_bottom,
-            max_width=max_width,
-            refresh=refresh,
-        )
+        try:
+            return fetch_astia_image(
+                url_or_ref,
+                cache=cache,
+                crop_left=crop_left,
+                crop_top=crop_top,
+                crop_right=crop_right,
+                crop_bottom=crop_bottom,
+                max_width=max_width,
+                refresh=refresh,
+            )
+        except ValueError as exc:
+            raise ToolError(str(exc)) from exc
