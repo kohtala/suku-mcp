@@ -14,12 +14,32 @@ from mcp.server.mcpserver import MCPServer
 
 from . import riksarkivet
 
-DEFAULT_ANALYSES_DIR = Path(
-    os.environ.get(
-        "SSHY_ANALYSES_DIR",
-        Path(__file__).resolve().parent.parent.parent / "analyses",
-    )
-)
+
+def _default_user_data_analyses_dir() -> Path:
+    xdg_data_home = os.environ.get("XDG_DATA_HOME", "").strip()
+    if xdg_data_home:
+        return Path(xdg_data_home) / "suku-mcp" / "analyses"
+    if os.name == "nt":
+        local_app_data = os.environ.get("LOCALAPPDATA", "").strip()
+        if local_app_data:
+            return Path(local_app_data) / "suku-mcp" / "analyses"
+    return Path.home() / ".local" / "share" / "suku-mcp" / "analyses"
+
+
+def resolve_analyses_dir() -> Path:
+    """Resolve the analyses directory with deterministic precedence.
+
+    1. Explicit `SUKU_ANALYSES_DIR` env var override.
+    2. User-data fallback (`$XDG_DATA_HOME/suku-mcp/analyses`, `%LOCALAPPDATA%\\suku-mcp\\analyses`,
+       or `~/.local/share/suku-mcp/analyses`).
+    """
+    override = os.environ.get("SUKU_ANALYSES_DIR", "").strip()
+    if override:
+        return Path(override).expanduser()
+    return _default_user_data_analyses_dir()
+
+
+DEFAULT_ANALYSES_DIR = resolve_analyses_dir()
 
 
 class PersonRef(TypedDict, total=False):
@@ -151,29 +171,30 @@ def _slugify(text: str, max_len: int = 48) -> str:
     return (slug[:max_len] or "item").rstrip("_")
 
 
-def record_path_for(source_id: str, analyses_dir: Path = DEFAULT_ANALYSES_DIR) -> Path:
+def record_path_for(source_id: str, analyses_dir: Path | None = None) -> Path:
+    target_dir = analyses_dir if analyses_dir is not None else resolve_analyses_dir()
     canonical, kind = normalize_source_id(source_id)
     if kind == "sshy":
         sshy = _parse_sshy_ids(canonical)
         assert sshy is not None
         bid, pnum = sshy
-        return analyses_dir / "sshy" / f"bid_{bid}" / f"pnum_{pnum}.json"
+        return target_dir / "sshy" / f"bid_{bid}" / f"pnum_{pnum}.json"
     if kind == "astia":
         astia = _parse_astia_ids(canonical)
         assert astia is not None
         aid, fid = astia
-        return analyses_dir / "astia" / f"unit_{aid}" / f"file_{fid}.json"
+        return target_dir / "astia" / f"unit_{aid}" / f"file_{fid}.json"
     if kind == "riksarkivet":
         ra_id = riksarkivet.parse_bild_id(canonical)
         assert ra_id is not None
         if "_" in ra_id:
             vol_id = ra_id.split("_", 1)[0]
-            return analyses_dir / "riksarkivet" / vol_id / f"{ra_id}.json"
-        return analyses_dir / "riksarkivet" / f"{ra_id}.json"
+            return target_dir / "riksarkivet" / vol_id / f"{ra_id}.json"
+        return target_dir / "riksarkivet" / f"{ra_id}.json"
     digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:10]
     tail = Path(urlparse(canonical).path or canonical).stem
     slug = _slugify(tail)
-    return analyses_dir / "images" / f"{slug}_{digest}.json"
+    return target_dir / "images" / f"{slug}_{digest}.json"
 
 
 def _rel_display(path: Path, analyses_dir: Path) -> str:
@@ -305,9 +326,10 @@ def save_analysis(
     page: str = "",
     citation: str = "",
     image_url: str = "",
-    analyses_dir: Path = DEFAULT_ANALYSES_DIR,
+    analyses_dir: Path | None = None,
 ) -> PageAnalysisRecord:
     """Save or update an analysis entry in the Git-tracked JSON store."""
+    target_dir = analyses_dir if analyses_dir is not None else resolve_analyses_dir()
     canonical, kind = normalize_source_id(source_id)
     cleaned_content = content.strip()
     if not cleaned_content:
@@ -326,8 +348,8 @@ def save_analysis(
     refs_list = _normalize_person_refs(person_refs)
     links_list = _normalize_page_links(page_links)
 
-    path = record_path_for(canonical, analyses_dir)
-    existing = _read_json(path, analyses_dir)
+    path = record_path_for(canonical, target_dir)
+    existing = _read_json(path, target_dir)
     if existing is None:
         record: dict[str, Any] = {
             "source_id": canonical,
@@ -391,7 +413,7 @@ def save_analysis(
     record["analyses"] = analyses
 
     _write_json(path, record)
-    record["file_path"] = _rel_display(path, analyses_dir)
+    record["file_path"] = _rel_display(path, target_dir)
     return record  # type: ignore[return-value]
 
 
@@ -399,11 +421,12 @@ def get_analysis(
     source_id: str,
     *,
     analysis_type: str = "",
-    analyses_dir: Path = DEFAULT_ANALYSES_DIR,
+    analyses_dir: Path | None = None,
 ) -> PageAnalysisRecord | None:
     """Return the saved analysis record for a page/image, or None if not yet analyzed."""
-    path = record_path_for(source_id, analyses_dir)
-    record = _read_json(path, analyses_dir)
+    target_dir = analyses_dir if analyses_dir is not None else resolve_analyses_dir()
+    path = record_path_for(source_id, target_dir)
+    record = _read_json(path, target_dir)
     if record is None:
         return None
     if analysis_type.strip():
@@ -416,10 +439,11 @@ def get_analysis(
 def summarize_saved_analyses(
     source_id: str,
     *,
-    analyses_dir: Path = DEFAULT_ANALYSES_DIR,
+    analyses_dir: Path | None = None,
 ) -> list[AnalysisSummary]:
     """Return lightweight metadata about saved analyses for a page (for get_page_info hints)."""
-    record = get_analysis(source_id, analyses_dir=analyses_dir)
+    target_dir = analyses_dir if analyses_dir is not None else resolve_analyses_dir()
+    record = get_analysis(source_id, analyses_dir=target_dir)
     if not record:
         return []
     return [
@@ -436,12 +460,13 @@ def summarize_saved_analyses(
     ]
 
 
-def _iter_records(analyses_dir: Path = DEFAULT_ANALYSES_DIR) -> list[PageAnalysisRecord]:
-    if not analyses_dir.exists():
+def _iter_records(analyses_dir: Path | None = None) -> list[PageAnalysisRecord]:
+    target_dir = analyses_dir if analyses_dir is not None else resolve_analyses_dir()
+    if not target_dir.exists():
         return []
     records: list[PageAnalysisRecord] = []
-    for path in sorted(analyses_dir.rglob("*.json")):
-        rec = _read_json(path, analyses_dir)
+    for path in sorted(target_dir.rglob("*.json")):
+        rec = _read_json(path, target_dir)
         if rec is not None:
             records.append(rec)
     return records
@@ -463,14 +488,15 @@ def search_analyses(
     analysis_type: str = "",
     source_kind: str = "",
     limit: int = 50,
-    analyses_dir: Path = DEFAULT_ANALYSES_DIR,
+    analyses_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Search across all Git-tracked page and image analyses."""
+    target_dir = analyses_dir if analyses_dir is not None else resolve_analyses_dir()
     hits: list[SearchHit] = []
     type_filter = analysis_type.strip().lower()
     kind_filter = source_kind.strip().lower()
 
-    for rec in _iter_records(analyses_dir):
+    for rec in _iter_records(target_dir):
         if kind_filter and rec.get("source_kind", "").lower() != kind_filter:
             continue
         if parish.strip() and not _tokens_match(parish, rec.get("parish", ""), rec.get("citation", "")):
@@ -523,7 +549,7 @@ def search_analyses(
     total = len(hits)
     truncated = limit > 0 and total > limit
     return {
-        "analyses_dir": str(analyses_dir),
+        "analyses_dir": str(target_dir),
         "query": query,
         "total_matches": total,
         "truncated": truncated,
@@ -536,13 +562,14 @@ def get_person_pages(
     xref: str = "",
     gedcom: str = "",
     name: str = "",
-    analyses_dir: Path = DEFAULT_ANALYSES_DIR,
+    analyses_dir: Path | None = None,
 ) -> dict[str, Any]:
     """
     Return all analyzed pages/images linked to a person (by GEDCOM `xref` and optional `gedcom`
     filename, or by `name` substring match across `person_refs`). Ideal for person-centric
     navigation and interactive book overlays.
     """
+    target_dir = analyses_dir if analyses_dir is not None else resolve_analyses_dir()
     target_xref = xref.strip().upper()
     target_gedcom = gedcom.strip().lower().replace("\\", "/")
     target_name = name.strip().lower()
@@ -550,7 +577,7 @@ def get_person_pages(
         raise ValueError("Provide at least `xref` (e.g. '@I1@') or `name`.")
 
     matches: list[dict[str, Any]] = []
-    for rec in _iter_records(analyses_dir):
+    for rec in _iter_records(target_dir):
         for entry in rec.get("analyses", []):
             for ref in entry.get("person_refs", []):
                 if target_xref and ref.get("xref", "").upper() != target_xref:
@@ -594,13 +621,14 @@ def list_analyzed_pages(
     book: str = "",
     source_kind: str = "",
     limit: int = 200,
-    analyses_dir: Path = DEFAULT_ANALYSES_DIR,
+    analyses_dir: Path | None = None,
 ) -> dict[str, Any]:
     """List all pages/images that have saved analyses in the Git-tracked store."""
+    target_dir = analyses_dir if analyses_dir is not None else resolve_analyses_dir()
     items: list[dict[str, Any]] = []
     kind_filter = source_kind.strip().lower()
 
-    for rec in _iter_records(analyses_dir):
+    for rec in _iter_records(target_dir):
         if kind_filter and rec.get("source_kind", "").lower() != kind_filter:
             continue
         if parish.strip() and not _tokens_match(parish, rec.get("parish", ""), rec.get("citation", "")):
@@ -643,7 +671,7 @@ def list_analyzed_pages(
     total = len(items)
     truncated = limit > 0 and total > limit
     return {
-        "analyses_dir": str(analyses_dir),
+        "analyses_dir": str(target_dir),
         "total_pages": total,
         "truncated": truncated,
         "items": items[:limit] if limit > 0 else items,

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "suku-mcp": {
+      "command": "suku-mcp"
+    },
+    "kansallisarkisto": {
+      "url": "https://sisaltohaku.demo.kansallisarkisto.fi/mcp/"
+    },
+    "ra-mcp": {
+      "url": "https://riksarkivet-ra-mcp.hf.space/mcp"
+    }
+  }
+}
