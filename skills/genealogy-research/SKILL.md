@@ -1,3 +1,12 @@
+---
+name: genealogy-research
+description: >-
+  Use when doing Finnish or Swedish genealogy research (SSHY, HisKi,
+  Astia/SAY, Riksarkivet), transcribing archival scans, saving page
+  analyses, updating GEDCOM files, or maintaining RESEARCH.md and
+  descendant stories.
+---
+
 # SSHY, HisKi & Astia Genealogy Research Rules
 
 ## Session Kickoff

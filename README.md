@@ -66,15 +66,26 @@ On Windows, reload the VS Code window (`Developer: Reload Window`) or restart MC
 
 ## Configuration with research repository
 
-This repository bundles the generic Antigravity plugin under [`plugins/suku-genealogy/`](plugins/suku-genealogy/) (MCP servers `suku-mcp`, `kansallisarkisto`, and `ra-mcp`, plus shared research rules and the `astia-tuomiokirjat` skill).
+This repository is also an Antigravity plugin (`plugin.json` and `mcp_config.json` at the repo root) bundling the MCP servers (`suku-mcp`, `kansallisarkisto`, and `ra-mcp`) and on-demand skills (`skills/genealogy-research/` and `skills/astia-tuomiokirjat/`).
 
-To enable it for a specific genealogy research repository (assuming `suku-mcp` is cloned alongside it), add `.agents/plugins.json` to the research repository:
+Install it globally via the Antigravity CLI:
+
+```powershell
+# From Git remote
+agy plugin install https://github.com/kohtala/suku-mcp
+
+# Or from a local clone
+agy plugin install C:\path\to\suku-mcp
+```
+
+Or register a local checkout directly in `~/.gemini/config/plugins.json` (`%USERPROFILE%\.gemini\config\plugins.json` on Windows) so edits take effect live without copying:
 
 ```json
 {
   "entries": [
     {
-      "path": "../suku-mcp/plugins"
+      "path": "~/Documents",
+      "include_only": ["suku-mcp"]
     }
   ]
 }
