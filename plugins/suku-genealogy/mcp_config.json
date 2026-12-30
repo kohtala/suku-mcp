@@ -1,7 +1,17 @@
 {
   "mcpServers": {
     "suku-mcp": {
-      "command": "suku-mcp"
+      "command": "suku-mcp",
+      "env": {
+        "SUKU_ANALYSES_DIR": "${SUKU_ANALYSES_DIR}"
+      },
+      "variables": [
+        {
+          "name": "SUKU_ANALYSES_DIR",
+          "title": "Analyses Directory",
+          "description": "Path to your Git-tracked analyses/ directory (e.g. C:\\Users\\...\\genealogy\\analyses)."
+        }
+      ]
     },
     "kansallisarkisto": {
       "url": "https://sisaltohaku.demo.kansallisarkisto.fi/mcp/"

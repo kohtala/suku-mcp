@@ -80,6 +80,8 @@ To enable it for a specific genealogy research repository (assuming `suku-mcp` i
 }
 ```
 
+The plugin declares `SUKU_ANALYSES_DIR` as a setup variable in Antigravity: when enabling `suku-genealogy` on the plugin's settings page, set it to the path of your Git-tracked `analyses/` directory. The value is saved in your user-level Antigravity config (`~/.gemini/config/config.json` / `%USERPROFILE%\.gemini\config\config.json`), outside Git.
+
 For VS Code, if you keep the `analyses/` directory with the research files, add `.vscode/mcp.json`:
 
 ```json
